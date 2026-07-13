@@ -109,6 +109,7 @@ export async function ensureSchema() {
   await sql`ALTER TABLE xray_records ADD COLUMN IF NOT EXISTS angle TEXT`
   await sql`ALTER TABLE xray_records ADD COLUMN IF NOT EXISTS angle_custom TEXT`
   await sql`ALTER TABLE xray_records ADD COLUMN IF NOT EXISTS doc_url TEXT`
+  await sql`ALTER TABLE xray_records ADD COLUMN IF NOT EXISTS xray_status TEXT DEFAULT '未拍攝'`
   schemaReady = true
 }
 

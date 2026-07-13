@@ -27,6 +27,15 @@ interface Intake {
   photos?: string
 }
 
+const XRAY_STATUSES = ['未拍攝', '已拍攝', '待建檔', '完成報告'] as const
+type XrayStatus = (typeof XRAY_STATUSES)[number]
+const XRAY_STATUS_STYLE: Record<XrayStatus, string> = {
+  '未拍攝': 'bg-gray-100 text-gray-500 border-gray-200',
+  '已拍攝': 'bg-blue-50 text-blue-600 border-blue-200',
+  '待建檔': 'bg-amber-50 text-amber-700 border-amber-200',
+  '完成報告': 'bg-green-50 text-green-600 border-green-200',
+}
+
 interface XrayRecord {
   id: number
   customer_name: string
@@ -36,6 +45,7 @@ interface XrayRecord {
   angle: string | null
   created_at: string
   doc_url: string | null
+  xray_status: XrayStatus | null
 }
 
 function parseCompletedStages(cs: string | null | undefined): string[] {
@@ -95,6 +105,11 @@ export default function HomePage() {
   const [pendingRemove,    setPendingRemove]      = useState<{id: number; stage: string} | null>(null)
   // 尺寸/重量本地暫存（輸入中但未送出）
   const [quickEditMap,     setQuickEditMap]      = useState<Record<number, { size?: string; weight?: string }>>({})
+  // 搜尋範圍
+  const [searchScope, setSearchScope] = useState<'month' | '3months' | 'all'>('3months')
+  // 批次模式：哪些資料夾開啟中、哪些品項被勾選
+  const [batchFolders,  setBatchFolders]  = useState<Set<string>>(new Set())
+  const [batchSelected, setBatchSelected] = useState<Record<string, Set<number>>>({})
 
   const openNewFolder = () => {
     setNewFolderName('')
@@ -151,7 +166,7 @@ export default function HomePage() {
 
   // 刪除確認 Modal
   type DeleteTarget =
-    | { type: 'folder'; customerName: string }
+    | { type: 'folder'; customerName: string; folderName: string }
     | { type: 'item'; id: number; itemCode: string; customerName: string }
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [confirmInput, setConfirmInput] = useState('')
@@ -177,12 +192,15 @@ export default function HomePage() {
     if (!deleteTarget || !confirmReady) return
     setDeleting(-1)
     const name = deleteTarget.customerName
-    await Promise.all([
-      fetch(`/api/intakes?customerName=${encodeURIComponent(name)}`, { method: 'DELETE' }),
-      fetch(`/api/xray?customerName=${encodeURIComponent(name)}`, { method: 'DELETE' }),
-    ])
-    setIntakes(prev => prev.filter(i => i.customer_name !== name))
-    setXrays(prev => prev.filter(x => x.customer_name !== name))
+    if (deleteTarget.type === 'folder') {
+      const fn = deleteTarget.folderName
+      await Promise.all([
+        fetch(`/api/intakes?folderName=${encodeURIComponent(fn)}`, { method: 'DELETE' }),
+        fetch(`/api/xray?customerName=${encodeURIComponent(name)}`, { method: 'DELETE' }),
+      ])
+      setIntakes(prev => prev.filter(i => (i.folder_name || i.customer_name) !== fn))
+      setXrays(prev => prev.filter(x => x.customer_name !== name))
+    }
     setDeleting(null)
     setDeleteTarget(null)
     setConfirmInput('')
@@ -266,6 +284,49 @@ export default function HomePage() {
     setInspectionUnits(await res.json())
   }
 
+  const toggleBatchMode = (cname: string) => {
+    setBatchFolders(prev => {
+      const next = new Set(prev)
+      if (next.has(cname)) {
+        next.delete(cname)
+        setBatchSelected(s => { const c = { ...s }; delete c[cname]; return c })
+      } else {
+        next.add(cname)
+      }
+      return next
+    })
+  }
+
+  const toggleBatchItem = (cname: string, id: number) => {
+    setBatchSelected(prev => {
+      const set = new Set(prev[cname] || [])
+      if (set.has(id)) set.delete(id); else set.add(id)
+      return { ...prev, [cname]: set }
+    })
+  }
+
+  const batchApplyStage = async (cname: string, stage: string) => {
+    const ids = Array.from(batchSelected[cname] || [])
+    await Promise.all(ids.map(id => {
+      const intake = intakes.find(i => i.id === id)
+      if (!intake) return
+      const cs = parseCompletedStages(intake.case_stage)
+      if (!cs.includes(stage)) return quickPatch(id, { completedStages: [...cs, stage] })
+    }))
+  }
+
+  const cycleXrayStatus = async (xr: XrayRecord) => {
+    const current = xr.xray_status || '未拍攝'
+    const idx = XRAY_STATUSES.indexOf(current as XrayStatus)
+    const next = XRAY_STATUSES[(idx + 1) % XRAY_STATUSES.length]
+    setXrays(prev => prev.map(x => x.id === xr.id ? { ...x, xray_status: next } : x))
+    await fetch(`/api/xray/${xr.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ xrayStatus: next }),
+    })
+  }
+
   const years = useMemo(() => {
     const ys = new Set(
       intakes.map(i => (i.submission_date || i.created_at)?.slice(0, 4)).filter(Boolean) as string[]
@@ -288,56 +349,79 @@ export default function HomePage() {
     return ms
   }, [intakes, xrays, selectedYear])
 
+  const scopeMonths = useMemo(() => {
+    if (searchScope === 'all') return null
+    if (searchScope === 'month') return [`${selectedYear}-${String(selectedMonth).padStart(2, '0')}`]
+    return Array.from({ length: 3 }, (_, offset) => {
+      const d = new Date(parseInt(selectedYear), selectedMonth - 1 - offset, 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    })
+  }, [searchScope, selectedYear, selectedMonth])
+
   const filtered = useMemo(() => {
     const ym = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`
     return intakes.filter(i => {
-      const d = i.submission_date || i.created_at || ''
-      if (!d.startsWith(ym)) return false
-      if (!search) return true
+      const d = (i.submission_date || i.created_at || '').slice(0, 7)
+      if (!search) return d === ym
       const s = search.toLowerCase()
-      return i.customer_name?.toLowerCase().includes(s) ||
-             i.item_code?.toLowerCase().includes(s) ||
-             i.building_type?.includes(search)
+      const matchText = i.customer_name?.toLowerCase().includes(s) ||
+                        i.item_code?.toLowerCase().includes(s) ||
+                        i.building_type?.includes(search)
+      if (!matchText) return false
+      return scopeMonths === null || scopeMonths.includes(d)
     })
-  }, [intakes, selectedYear, selectedMonth, search])
+  }, [intakes, selectedYear, selectedMonth, search, scopeMonths])
 
-  // 本月 xray（篩月份 + 搜尋）
+  // xray（篩月份 + 搜尋）
   const filteredXrays = useMemo(() => {
     const ym = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`
     return xrays.filter(x => {
-      if (!x.created_at?.startsWith(ym)) return false
-      if (!search) return true
+      const d = (x.created_at || '').slice(0, 7)
+      if (!search) return d === ym
       const s = search.toLowerCase()
-      return x.customer_name?.toLowerCase().includes(s) || x.xray_code?.toLowerCase().includes(s)
+      const matchText = x.customer_name?.toLowerCase().includes(s) || x.xray_code?.toLowerCase().includes(s)
+      if (!matchText) return false
+      return scopeMonths === null || scopeMonths.includes(d)
     })
-  }, [xrays, selectedYear, selectedMonth, search])
+  }, [xrays, selectedYear, selectedMonth, search, scopeMonths])
 
-  // 依客戶名稱分組（intake + xray 合併）
+  // 依 folder_name 分組（同客戶不同月份各自獨立）
   const customerGroups = useMemo(() => {
-    // 本月有記錄的客戶 key
-    const activeKeys = new Set([
-      ...filtered.map(i => i.customer_name || '（未填客戶）'),
-      ...filteredXrays.map(x => x.customer_name || '（未填客戶）'),
-    ])
-    // 全部紀錄的 map（不分月份）
-    const allIntakeMap = new Map<string, Intake[]>()
+    // 以 folder_name 為 key，沒有 folder_name 的舊資料 fallback 到 customer_name
+    const activeFolderKeys = new Set(
+      filtered.map(i => i.folder_name || i.customer_name || '（未填客戶）')
+    )
+    // folder_name → 該 folder 的所有 intakes（跨月時不會混入其他 folder）
+    const folderIntakeMap = new Map<string, Intake[]>()
     for (const i of intakes) {
-      const key = i.customer_name || '（未填客戶）'
-      if (!allIntakeMap.has(key)) allIntakeMap.set(key, [])
-      allIntakeMap.get(key)!.push(i)
+      const key = i.folder_name || i.customer_name || '（未填客戶）'
+      if (!folderIntakeMap.has(key)) folderIntakeMap.set(key, [])
+      folderIntakeMap.get(key)!.push(i)
     }
+    // xrays 仍以 customer_name 分組（xray 無 folder_name）
     const allXrayMap = new Map<string, XrayRecord[]>()
     for (const x of xrays) {
       const key = x.customer_name || '（未填客戶）'
       if (!allXrayMap.has(key)) allXrayMap.set(key, [])
       allXrayMap.get(key)!.push(x)
     }
-    // 本月活躍的客戶顯示其全部紀錄
-    return Array.from(activeKeys).map(k => ({
-      customerName: k,
-      intakes: allIntakeMap.get(k) ?? [],
-      xrays: allXrayMap.get(k) ?? [],
-    }))
+    // 建立 intake folder 列表
+    const coveredCustomers = new Set<string>()
+    const result = Array.from(activeFolderKeys).map(folderKey => {
+      const folderIntakes = folderIntakeMap.get(folderKey) ?? []
+      const customerName = folderIntakes[0]?.customer_name || folderKey.replace(/_\d{6}$/, '') || folderKey
+      coveredCustomers.add(customerName)
+      return { folderKey, customerName, intakes: folderIntakes, xrays: allXrayMap.get(customerName) ?? [] }
+    })
+    // 有 xray 但本月無 intake 的客戶，獨立顯示
+    for (const x of filteredXrays) {
+      const cname = x.customer_name || '（未填客戶）'
+      if (!coveredCustomers.has(cname)) {
+        coveredCustomers.add(cname)
+        result.push({ folderKey: cname, customerName: cname, intakes: [], xrays: allXrayMap.get(cname) ?? [] })
+      }
+    }
+    return result
   }, [filtered, filteredXrays, intakes, xrays])
 
   const generateReport = async (intake: Intake) => {
@@ -349,8 +433,9 @@ export default function HomePage() {
     })
     const data = await res.json()
     if (data.success) {
-      setIntakes(prev => prev.map(i => i.id === intake.id ? { ...i, status: 'completed' } : i))
-      alert('報告生成完成！')
+      setIntakes(prev => prev.map(i =>
+        i.id === intake.id ? { ...i, status: 'completed', report_path: data.report_url } : i
+      ))
     } else {
       alert('生成失敗：' + (data.error || '未知錯誤'))
     }
@@ -593,6 +678,25 @@ export default function HomePage() {
           </div>
         </div>
 
+        {/* 搜尋範圍（有搜尋文字時顯示） */}
+        {search && (
+          <div className="flex gap-1.5">
+            {(['month', '3months', 'all'] as const).map(scope => {
+              const labels = { month: '本月', '3months': '近3月', all: '全部' }
+              return (
+                <button key={scope} onClick={() => setSearchScope(scope)}
+                  className={`text-xs px-2.5 py-1 rounded-full border transition-colors ${
+                    searchScope === scope
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-white text-gray-500 border-gray-200 hover:border-amber-400 hover:text-amber-600'
+                  }`}>
+                  {labels[scope]}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         {/* 月份 tabs（橫向可捲動） */}
         <div className="overflow-x-auto pb-1 -mx-4 px-4">
           <div className="flex gap-1.5 min-w-max">
@@ -620,7 +724,10 @@ export default function HomePage() {
         {/* 筆數 */}
         {!loading && (
           <p className="text-xs text-gray-600">
-            {selectedYear} 年 {selectedMonth} 月 · {customerGroups.length} 位客戶 · 建單 {filtered.length} 筆 · X光 {filteredXrays.length} 筆
+            {search
+              ? `搜尋「${search}」（${{ month: '本月', '3months': '近3月', all: '全部' }[searchScope]}）`
+              : `${selectedYear} 年 ${selectedMonth} 月`
+            } · {customerGroups.length} 位客戶 · 建單 {filtered.length} 筆 · X光 {filteredXrays.length} 筆
           </p>
         )}
 
@@ -636,8 +743,8 @@ export default function HomePage() {
 
         {/* 客戶資料夾分組（兩層折疊） */}
         <div className="space-y-2">
-          {customerGroups.map(({ customerName: cname, intakes: items, xrays: cxrays }) => {
-            const folderOpen = openFolders.has(cname)
+          {customerGroups.map(({ folderKey, customerName: cname, intakes: items, xrays: cxrays }) => {
+            const folderOpen = openFolders.has(folderKey)
             const submittedCount = items.filter(i => i.status === 'submitted').length
             const completedCount = items.filter(i => i.status === 'completed').length
             // 資料夾進度：全部 items 進度相同才顯示
@@ -646,13 +753,22 @@ export default function HomePage() {
               return all.length > 0 ? all[all.length - 1] : null
             })()
             const folderLetter = items[0]?.letter
+            // X光最低進度（顯示最需要處理的狀態）
+            const xrayFolderStatus: XrayStatus | null = cxrays.length > 0
+              ? (() => {
+                  const minIdx = Math.min(...cxrays.map(x =>
+                    XRAY_STATUSES.indexOf((x.xray_status || '未拍攝') as XrayStatus)
+                  ))
+                  return XRAY_STATUSES[minIdx]
+                })()
+              : null
             return (
-              <div key={cname} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+              <div key={folderKey} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
 
                 {/* 第一層：資料夾標題（預設收合） */}
                 <div
                   className="px-4 py-3 flex items-center gap-2 cursor-pointer hover:bg-amber-50 transition-colors select-none group"
-                  onClick={() => toggleFolder(cname)}
+                  onClick={() => toggleFolder(folderKey)}
                 >
                   <span className="text-base">{folderOpen ? '📂' : '📁'}</span>
                   <span className="font-semibold text-gray-900">
@@ -661,7 +777,7 @@ export default function HomePage() {
                   <span className="text-xs text-gray-600 ml-1">
                     {[items.length > 0 && `${items.length} 件`, cxrays.length > 0 && `${cxrays.length} X光`].filter(Boolean).join(' · ')}
                   </span>
-                  {folderStage && (
+                  {folderStage && !(folderStage === '完成' && completedCount > 0) && (
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium shrink-0 ${
                       folderStage === '完成' ? 'bg-green-50 text-green-600' :
                       folderStage === '收件' ? 'bg-gray-100 text-gray-500' :
@@ -672,7 +788,24 @@ export default function HomePage() {
                     <span className="text-xs bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full">{submittedCount} 送出</span>
                   )}
                   {completedCount > 0 && (
-                    <span className="text-xs bg-green-50 text-green-600 px-2 py-0.5 rounded-full">{completedCount} 完成</span>
+                    <span className="text-xs bg-green-50 text-green-600 px-2 py-0.5 rounded-full">
+                      {folderStage === '完成' ? `完成 ${completedCount}/${items.length}` : `${completedCount} 完成`}
+                    </span>
+                  )}
+                  {xrayFolderStatus && (
+                    <span className={`text-xs px-2 py-0.5 rounded-full border shrink-0 ${XRAY_STATUS_STYLE[xrayFolderStatus]}`}>
+                      🔬 {xrayFolderStatus}
+                    </span>
+                  )}
+                  {items.length > 1 && (
+                    <button
+                      onClick={e => { e.stopPropagation(); toggleBatchMode(folderKey) }}
+                      className={`text-xs px-2 py-0.5 rounded-lg border transition-colors shrink-0 ${
+                        batchFolders.has(folderKey)
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'border-gray-300 text-gray-500 hover:border-amber-400 hover:text-amber-600'
+                      }`}
+                    >批次</button>
                   )}
                   <span className="ml-auto text-gray-300 text-sm">{folderOpen ? '▾' : '▸'}</span>
                 </div>
@@ -695,6 +828,15 @@ export default function HomePage() {
                             className="pl-8 pr-4 py-2.5 flex items-center gap-3 hover:bg-gray-50 cursor-pointer select-none"
                             onClick={() => toggleItem(intake.id)}
                           >
+                            {batchFolders.has(folderKey) && (
+                              <input
+                                type="checkbox"
+                                checked={batchSelected[folderKey]?.has(intake.id) ?? false}
+                                onChange={() => toggleBatchItem(folderKey, intake.id)}
+                                onClick={e => e.stopPropagation()}
+                                className="w-4 h-4 shrink-0 accent-amber-600 cursor-pointer"
+                              />
+                            )}
                             <span className="text-gray-300 text-xs w-3 shrink-0">{itemOpen ? '▾' : '▸'}</span>
                             <span className="font-mono text-xs text-gray-700 shrink-0">{intake.item_code}</span>
                             <span className="text-sm text-gray-800 truncate flex-1">{itemName}</span>
@@ -936,28 +1078,75 @@ export default function HomePage() {
                         </div>
                       )
                     })}
+                    {/* 批次操作列 */}
+                    {batchFolders.has(folderKey) && (
+                      <div className="border-t border-amber-100 bg-amber-50 px-4 py-2.5 space-y-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <label className="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              className="w-3.5 h-3.5 accent-amber-600"
+                              checked={items.length > 0 && items.every(i => batchSelected[folderKey]?.has(i.id))}
+                              onChange={() => {
+                                const allSelected = items.every(i => batchSelected[folderKey]?.has(i.id))
+                                setBatchSelected(prev => ({
+                                  ...prev,
+                                  [folderKey]: allSelected ? new Set() : new Set(items.map(i => i.id))
+                                }))
+                              }}
+                            />
+                            全選
+                          </label>
+                          <span className="text-xs text-amber-700 font-medium">
+                            已選 {batchSelected[folderKey]?.size ?? 0} 件
+                          </span>
+                          <button
+                            onClick={() => toggleBatchMode(folderKey)}
+                            className="text-xs text-gray-400 hover:text-gray-600 ml-auto"
+                          >✕ 離開批次</button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {CASE_STAGES.map(stage => (
+                            <button
+                              key={stage}
+                              type="button"
+                              disabled={!batchSelected[folderKey]?.size}
+                              onClick={() => batchApplyStage(folderKey, stage)}
+                              className="text-xs px-2.5 py-1 rounded-full border transition-colors disabled:opacity-40 bg-white text-gray-600 border-gray-300 hover:border-amber-500 hover:text-amber-700 hover:bg-amber-50"
+                            >
+                              {stage}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* X 光記錄 */}
-                    {cxrays.map(xr => (
-                      <Link
-                        key={`xray-${xr.id}`}
-                        href={`/xray/${xr.id}`}
-                        className="pl-8 pr-4 py-2.5 flex items-center gap-3 hover:bg-purple-50 transition-colors"
-                      >
-                        <span className="text-xs text-purple-400 w-3 shrink-0">🔬</span>
-                        <span className="font-mono text-xs text-purple-700 shrink-0">{xr.xray_code}</span>
-                        <span className="text-sm text-gray-700 truncate flex-1">
-                          {xr.item_type === '其他' && xr.item_type_custom ? xr.item_type_custom : xr.item_type}
-                          {xr.angle ? <span className="text-gray-400 ml-1">· {xr.angle}</span> : null}
-                        </span>
-                        <span className="text-xs bg-purple-50 text-purple-600 border border-purple-100 px-2 py-0.5 rounded-full shrink-0">X光</span>
-                        {xr.doc_url && <span className="text-xs text-green-600 shrink-0">✓ 報告</span>}
-                      </Link>
-                    ))}
+                    {cxrays.map(xr => {
+                      const xStatus = (xr.xray_status || '未拍攝') as XrayStatus
+                      return (
+                        <div key={`xray-${xr.id}`} className="pl-8 pr-4 py-2.5 flex items-center gap-3 hover:bg-purple-50 transition-colors">
+                          <Link href={`/xray/${xr.id}`} className="flex items-center gap-3 flex-1 min-w-0">
+                            <span className="text-xs text-purple-400 w-3 shrink-0">🔬</span>
+                            <span className="font-mono text-xs text-purple-700 shrink-0">{xr.xray_code}</span>
+                            <span className="text-sm text-gray-700 truncate flex-1">
+                              {xr.item_type === '其他' && xr.item_type_custom ? xr.item_type_custom : xr.item_type}
+                              {xr.angle ? <span className="text-gray-400 ml-1">· {xr.angle}</span> : null}
+                            </span>
+                          </Link>
+                          <button
+                            onClick={() => cycleXrayStatus(xr)}
+                            className={`text-xs px-2 py-0.5 rounded-full border shrink-0 transition-colors ${XRAY_STATUS_STYLE[xStatus]}`}
+                            title="點擊切換狀態"
+                          >{xStatus}</button>
+                        </div>
+                      )
+                    })}
 
                     {/* 刪除整個資料夾（放在展開區底部，避免誤按） */}
                     <div className="px-4 py-2.5 flex justify-end border-t border-gray-50">
                       <button
-                        onClick={() => { setConfirmInput(''); setDeleteTarget({ type: 'folder', customerName: cname }) }}
+                        onClick={() => { setConfirmInput(''); setDeleteTarget({ type: 'folder', customerName: cname, folderName: folderKey }) }}
                         className="text-xs text-gray-400 hover:text-red-500 hover:bg-red-50 px-2.5 py-1.5 rounded-lg transition-colors"
                       >🗑 刪除整個資料夾</button>
                     </div>

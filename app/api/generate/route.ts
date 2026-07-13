@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import path from 'path'
 import { sql, ensureSchema, logAudit } from '@/lib/db'
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const sharp = require('sharp')
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads')
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -105,13 +107,44 @@ async function saveDocx(buffer: Buffer, filename: string): Promise<string> {
   return `/api/files/${relativePath}`
 }
 
-// 欄寬對應 Google Doc：col1=8.23cm=311px，col2+3=8.08cm=305px
-// row1 高 7.00cm=265px，row2 高 6.70cm=253px（@96dpi）
-const IMAGE_SIZES: Record<string, [number, number]> = {
-  photo_front:  [311, 265],
-  photo_xrf:    [305, 265],
-  photo_micro1: [311, 253],
-  photo_micro2: [305, 253],
+// 格子上限尺寸：8.08cm×6.5cm = 305×246px（@96dpi）
+const IMAGE_MAX: Record<string, [number, number]> = {
+  photo_front:  [305, 246],
+  photo_xrf:    [305, 246],
+  photo_micro1: [305, 246],
+  photo_micro2: [305, 246],
+}
+
+// 照片用 cover（填滿格子，中心裁切）；XRF 數據圖用 contain（等比縮放置中，不足補白）
+async function coverCropBuffers(
+  buffers: Record<string, Buffer>
+): Promise<Record<string, Buffer>> {
+  const result: Record<string, Buffer> = {}
+  await Promise.all(
+    Object.entries(buffers).map(async ([key, buf]) => {
+      const [w, h] = IMAGE_MAX[key] ?? [300, 250]
+      if (!buf || buf.length === 0) {
+        result[key] = buf
+        return
+      }
+      try {
+        if (key === 'photo_xrf') {
+          result[key] = await sharp(buf)
+            .resize(w, h, { fit: 'contain', position: 'centre', background: { r: 255, g: 255, b: 255, alpha: 1 } })
+            .jpeg({ quality: 92 })
+            .toBuffer()
+        } else {
+          result[key] = await sharp(buf)
+            .resize(w, h, { fit: 'cover', position: 'centre' })
+            .jpeg({ quality: 92 })
+            .toBuffer()
+        }
+      } catch {
+        result[key] = buf
+      }
+    })
+  )
+  return result
 }
 
 export async function POST(req: NextRequest) {
@@ -140,15 +173,16 @@ export async function POST(req: NextRequest) {
     // tagValue is a string key; we look up the pre-fetched buffer from this map.
     // Passing Buffer directly would fail because the module treats any object as
     // a pre-resolved { rId, sizePixel } and skips the normal rendering path.
-    const imageBuffers: Record<string, Buffer> = {
+    const rawBuffers: Record<string, Buffer> = {
       photo_front: frontBuf, photo_xrf: xrfBuf,
       photo_micro1: micro1Buf, photo_micro2: micro2Buf,
     }
+    const imageBuffers = await coverCropBuffers(rawBuffers)
     const imageModule = new ImageModule({
       centered: false,
       getImage: (key: string) => imageBuffers[key] ?? BLANK_PNG,
       getSize: (_img: Buffer, _val: unknown, tagName: string) =>
-        IMAGE_SIZES[tagName] ?? [300, 250],
+        IMAGE_MAX[tagName] ?? [300, 250],
     })
 
     const doc = new Docxtemplater(zip, {
@@ -179,7 +213,12 @@ export async function POST(req: NextRequest) {
     })
 
     const outputBuf = doc.getZip().generate({ type: 'nodebuffer', compression: 'DEFLATE' })
-    const filename = `${intake.item_code || `intake_${intakeId}`}_${Date.now()}.docx`
+    const presumedZh = (category || intake.genuine_preset || '').match(/[一-鿿㐀-䶿]+/g)?.join('') || ''
+    const baseCode = intake.item_code || `intake_${intakeId}`
+    const resultUpper = (intake.appraisal_result || '').toUpperCase().replace(/\s/g, '')
+    const isIC = resultUpper.startsWith('IC') || resultUpper.startsWith('I.C')
+    const prefix = isIC ? 'F-' : ''
+    const filename = presumedZh ? `${prefix}${baseCode}_${presumedZh}.docx` : `${prefix}${baseCode}.docx`
     const reportUrl = await saveDocx(outputBuf, filename)
 
     await sql`UPDATE intakes SET report_path = ${reportUrl}, status = 'completed', updated_at = NOW() WHERE id = ${intakeId}`

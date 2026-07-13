@@ -12,6 +12,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const body = await req.json()
+  if (body.xrayStatus !== undefined) {
+    await sql`UPDATE xray_records SET xray_status = ${body.xrayStatus}, updated_at = NOW() WHERE id = ${parseInt(id)}`
+    return NextResponse.json({ ok: true })
+  }
   await sql`
     UPDATE xray_records SET
       item_type        = ${body.itemType},

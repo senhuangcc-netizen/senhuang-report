@@ -14,7 +14,7 @@ export async function GET() {
   await ensureSchema()
   const { rows } = await sql`
     SELECT id, customer_name, barcode, xray_code, item_type, item_type_custom,
-           operator, created_at
+           angle, doc_url, xray_status, operator, created_at
     FROM xray_records ORDER BY created_at DESC
   `
   return NextResponse.json(rows)

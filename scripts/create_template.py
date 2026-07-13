@@ -15,14 +15,14 @@ OUT = Path(__file__).parent.parent / "templates" / "base.docx"
 FONT      = "PMingLiU"
 FONT_KAITI = "BiauKai"
 PT11 = Pt(11)
-GRAY = RGBColor(0xaa, 0xaa, 0xaa)
+GRAY = RGBColor(0x77, 0x77, 0x77)
 
-# 欄寬對應 Google Doc 正確版本（單位 pt：233.2 / 116.7 / 112.2）
-COL1 = Cm(8.23)   # 50.5%  主體照 / 材質 / 說明
+# 欄寬：兩欄等寬 8.08cm；COL2+COL3 合計=8.08cm
+COL1 = Cm(8.08)
 COL2 = Cm(4.12)   # 25.2%
 COL3 = Cm(3.96)   # 24.3%  重量 / 備註 (獨立單格)
-ROW_PHOTO1 = Cm(7.00)
-ROW_PHOTO2 = Cm(6.70)
+ROW_PHOTO1 = Cm(6.50)
+ROW_PHOTO2 = Cm(6.50)
 
 
 def set_row_height(row, height):
@@ -101,20 +101,22 @@ def run(para, text, bold=False, size=None, color=None, italic=False, font=None):
     return r
 
 
-def cell_label_value(cell, zh_label, en_label, value_tag='', bold_label=False, value_font=None):
+def cell_label_value(cell, zh_label, en_label, value_tag='', bold_label=False, value_font=None, compact=False):
     """標題置左（中文黑色 + 英文灰色），內文置中獨立段落"""
+    sp = Pt(0) if compact else Pt(2)
+    sp2 = Pt(0) if compact else Pt(1)
     cell.paragraphs[0].clear()
     p1 = cell.paragraphs[0]
     p1.alignment = WD_ALIGN_PARAGRAPH.LEFT
-    p1.paragraph_format.space_before = Pt(2)
-    p1.paragraph_format.space_after = Pt(1)
+    p1.paragraph_format.space_before = sp
+    p1.paragraph_format.space_after = sp2
     run(p1, zh_label, bold=bold_label)
     run(p1, en_label, bold=bold_label, color=GRAY)
 
     p2 = cell.add_paragraph()
     p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p2.paragraph_format.space_before = Pt(1)
-    p2.paragraph_format.space_after = Pt(2)
+    p2.paragraph_format.space_before = sp2
+    p2.paragraph_format.space_after = sp
     if value_tag:
         run(p2, value_tag, font=value_font)
     cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
@@ -156,10 +158,10 @@ section.top_margin   = section.bottom_margin = Cm(2.54)
 
 
 def dp(text='', bold=False, size=None, align=WD_ALIGN_PARAGRAPH.LEFT,
-       underline=False, space_after=Pt(2)):
+       underline=False, space_after=Pt(2), space_before=Pt(1)):
     p = doc.add_paragraph()
     p.alignment = align
-    p.paragraph_format.space_before = Pt(1)
+    p.paragraph_format.space_before = space_before
     p.paragraph_format.space_after  = space_after
     if text:
         r = run(p, text, bold=bold, size=size)
@@ -167,14 +169,11 @@ def dp(text='', bold=False, size=None, align=WD_ALIGN_PARAGRAPH.LEFT,
     return p
 
 
-def dp_label(parts, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=Pt(2)):
-    """
-    parts: list of (text, gray) tuples.
-    冒號前英文 gray=True，其餘 gray=False。
-    """
+def dp_label(parts, align=WD_ALIGN_PARAGRAPH.LEFT, space_after=Pt(2), space_before=Pt(1)):
+    """parts: list of (text, gray) — 冒號前英文 gray=True，其餘 False"""
     p = doc.add_paragraph()
     p.alignment = align
-    p.paragraph_format.space_before = Pt(1)
+    p.paragraph_format.space_before = space_before
     p.paragraph_format.space_after  = space_after
     for text, gray in parts:
         run(p, text, color=GRAY if gray else None)
@@ -193,17 +192,19 @@ def add_right_tab(para, pos_cm):
 
 # ── 標題 ──
 dp('東方森煌古物鑑定所檢驗報告', bold=True, size=Pt(13),
-   align=WD_ALIGN_PARAGRAPH.CENTER, underline=True)
+   align=WD_ALIGN_PARAGRAPH.CENTER, underline=True,
+   space_before=Pt(0), space_after=Pt(0))
 dp('Asia SenHuang Authentication Analysis Report', bold=True, size=Pt(11),
-   align=WD_ALIGN_PARAGRAPH.CENTER)
+   align=WD_ALIGN_PARAGRAPH.CENTER, space_before=Pt(0), space_after=Pt(0))
 
-dp_label([('送驗編號 ', False), ('NO', True), ('：{item_code}', False)])
+dp_label([('送驗編號 ', False), ('NO', True), ('：{item_code}', False)],
+         space_before=Pt(0), space_after=Pt(0))
 
 # 送檢日期（左）與報告日期（右）同一行，以右對齊 tab 分隔
 p_dates = doc.add_paragraph()
 p_dates.alignment = WD_ALIGN_PARAGRAPH.LEFT
-p_dates.paragraph_format.space_before = Pt(1)
-p_dates.paragraph_format.space_after  = Pt(2)
+p_dates.paragraph_format.space_before = Pt(0)
+p_dates.paragraph_format.space_after  = Pt(0)
 add_right_tab(p_dates, 15.92)   # 頁面內容寬度 21-2*2.54=15.92cm
 run(p_dates, '送檢日期 ')
 run(p_dates, 'S Date', color=GRAY)
@@ -213,8 +214,10 @@ run(p_dates, '報告日期 ')
 run(p_dates, 'R Date', color=GRAY)
 run(p_dates, '：{report_date}')
 
-dp_label([('顧客推估年代/形制 ', False), ('Presumed by customers', True), ('：{presumed}', False)])
-dp_label([('送檢相關圖片 ', False), ('Item Pix', True), ('：', False)])
+dp_label([('顧客推估年代/形制 ', False), ('Presumed by customers', True), ('：{presumed}', False)],
+         space_before=Pt(0), space_after=Pt(0))
+dp_label([('送檢相關圖片 ', False), ('Item Pix', True), ('：', False)],
+         space_before=Pt(0), space_after=Pt(0))
 
 # ── 主表格 ──
 table = doc.add_table(rows=6, cols=3)
@@ -237,8 +240,8 @@ cell_photo(table.rows[1].cells[1], '{%photo_micro2}')
 
 # Row 2：尺寸（col1+2 合併）| 重量（標題置左，內文置中）
 table.rows[2].cells[0].merge(table.rows[2].cells[1])
-cell_label_value(table.rows[2].cells[0], '尺寸', ' Size：', '{size}')
-cell_label_value(table.rows[2].cells[2], '重量', ' Weight：gram', '{weight}')
+cell_label_value(table.rows[2].cells[0], '尺寸', ' Size：', '{size}', compact=True)
+cell_label_value(table.rows[2].cells[2], '重量', ' Weight：', '{weight} gram', compact=True)
 
 # Row 3：材質 | 形制（col2+3 合併，標題置左，內文置中）
 table.rows[3].cells[1].merge(table.rows[3].cells[2])
@@ -272,7 +275,7 @@ run(p_f, 'TEL: +8862-82602664  ｜  Web: www.senhuang.org  ｜  Email: info@senh
     size=Pt(9), color=RGBColor(0x88, 0x88, 0x88))
 
 # 修正欄寬（必須在所有 merge 完成後呼叫）
-fix_table_col_widths(table, [8.23, 4.12, 3.96])
+fix_table_col_widths(table, [8.08, 4.12, 3.96])
 
 doc.save(str(OUT))
 print(f"✓ 模板已生成：{OUT}")

@@ -23,10 +23,16 @@ export async function GET(
 
   try {
     const data = await readFile(filePath)
-    const ext = segments[segments.length - 1].split('.').pop()?.toLowerCase() || ''
-    return new NextResponse(data, {
-      headers: { 'Content-Type': MIME[ext] || 'application/octet-stream' },
-    })
+    const filename = segments[segments.length - 1]
+    const ext = filename.split('.').pop()?.toLowerCase() || ''
+    const headers: Record<string, string> = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+    }
+    if (ext === 'docx' || ext === 'pdf') {
+      const encoded = encodeURIComponent(filename)
+      headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encoded}`
+    }
+    return new NextResponse(data, { headers })
   } catch {
     return NextResponse.json({ error: 'not found' }, { status: 404 })
   }

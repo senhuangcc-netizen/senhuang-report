@@ -3,9 +3,15 @@ import { sql, ensureSchema, logAudit, nextItemCode } from '@/lib/db'
 import { syncIntake } from '@/lib/sheets'
 
 export async function DELETE(req: NextRequest) {
+  const folderName = req.nextUrl.searchParams.get('folderName')
   const customerName = req.nextUrl.searchParams.get('customerName')
-  if (!customerName) return NextResponse.json({ error: 'customerName required' }, { status: 400 })
-  await sql`DELETE FROM intakes WHERE customer_name = ${customerName}`
+  if (folderName) {
+    await sql`DELETE FROM intakes WHERE folder_name = ${folderName}`
+  } else if (customerName) {
+    await sql`DELETE FROM intakes WHERE customer_name = ${customerName}`
+  } else {
+    return NextResponse.json({ error: 'folderName or customerName required' }, { status: 400 })
+  }
   return NextResponse.json({ ok: true })
 }
 
