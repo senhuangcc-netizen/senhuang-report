@@ -110,6 +110,7 @@ export default function HomePage() {
   // 批次模式：哪些資料夾開啟中、哪些品項被勾選
   const [batchFolders,  setBatchFolders]  = useState<Set<string>>(new Set())
   const [batchSelected, setBatchSelected] = useState<Record<string, Set<number>>>({})
+  const [batchDownloading, setBatchDownloading] = useState<string | null>(null)
 
   const openNewFolder = () => {
     setNewFolderName('')
@@ -174,6 +175,12 @@ export default function HomePage() {
     ? deleteTarget.customerName
     : deleteTarget?.type === 'item' ? deleteTarget.customerName : ''
   const confirmReady = confirmInput === deleteKey
+
+  const handleSearchEnter = () => {
+    if (filtered.length === 1) {
+      router.push(`/new?edit=${filtered[0].id}`)
+    }
+  }
 
   const toggleFolder = (name: string) =>
     setOpenFolders(prev => { const n = new Set(prev); n.has(name) ? n.delete(name) : n.add(name); return n })
@@ -315,6 +322,35 @@ export default function HomePage() {
     }))
   }
 
+  const batchDownload = async (cname: string) => {
+    const ids = Array.from(batchSelected[cname] || [])
+    if (ids.length === 0) return
+    setBatchDownloading(cname)
+    try {
+      const res = await fetch('/api/reports/batch-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        alert(data.error || '下載失敗')
+        return
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `鑑定報告_${new Date().toISOString().slice(0, 10)}.zip`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } finally {
+      setBatchDownloading(null)
+    }
+  }
+
   const cycleXrayStatus = async (xr: XrayRecord) => {
     const current = xr.xray_status || '未拍攝'
     const idx = XRAY_STATUSES.indexOf(current as XrayStatus)
@@ -358,16 +394,17 @@ export default function HomePage() {
     })
   }, [searchScope, selectedYear, selectedMonth])
 
+  const intakeMatchesSearch = (i: Intake, s: string) =>
+    i.customer_name?.toLowerCase().includes(s) ||
+    i.item_code?.toLowerCase().includes(s) ||
+    i.building_type?.includes(s)
+
   const filtered = useMemo(() => {
     const ym = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`
     return intakes.filter(i => {
       const d = (i.submission_date || i.created_at || '').slice(0, 7)
       if (!search) return d === ym
-      const s = search.toLowerCase()
-      const matchText = i.customer_name?.toLowerCase().includes(s) ||
-                        i.item_code?.toLowerCase().includes(s) ||
-                        i.building_type?.includes(search)
-      if (!matchText) return false
+      if (!intakeMatchesSearch(i, search.toLowerCase())) return false
       return scopeMonths === null || scopeMonths.includes(d)
     })
   }, [intakes, selectedYear, selectedMonth, search, scopeMonths])
@@ -667,7 +704,8 @@ export default function HomePage() {
               type="search"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="搜尋客戶、編碼、類型..."
+              onKeyDown={e => { if (e.key === 'Enter') handleSearchEnter() }}
+              placeholder="搜尋客戶、編碼、類型...（Enter 唯一結果直接開啟）"
               className="flex-1 border border-gray-200 rounded-xl px-4 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-amber-500 bg-white shadow-sm"
             />
             <button
@@ -744,7 +782,7 @@ export default function HomePage() {
         {/* 客戶資料夾分組（兩層折疊） */}
         <div className="space-y-2">
           {customerGroups.map(({ folderKey, customerName: cname, intakes: items, xrays: cxrays }) => {
-            const folderOpen = openFolders.has(folderKey)
+            const folderOpen = openFolders.has(folderKey) || !!search
             const submittedCount = items.filter(i => i.status === 'submitted').length
             const completedCount = items.filter(i => i.status === 'completed').length
             // 資料夾進度：全部 items 進度相同才顯示
@@ -814,7 +852,8 @@ export default function HomePage() {
                 {folderOpen && (
                   <div className="border-t border-gray-50 divide-y divide-gray-50">
                     {items.map(intake => {
-                      const itemOpen = openItems.has(intake.id)
+                      const itemOpen = openItems.has(intake.id) ||
+                        (!!search && intakeMatchesSearch(intake, search.toLowerCase()))
                       const status = STATUS_LABELS[intake.status] || STATUS_LABELS.draft
                       const resultShort = intake.appraisal_result?.split('，')[0] || ''
                       const resultColor = resultShort.includes('C.C.') ? 'text-green-600'
@@ -1100,6 +1139,11 @@ export default function HomePage() {
                           <span className="text-xs text-amber-700 font-medium">
                             已選 {batchSelected[folderKey]?.size ?? 0} 件
                           </span>
+                          <button
+                            onClick={() => batchDownload(folderKey)}
+                            disabled={!batchSelected[folderKey]?.size || batchDownloading === folderKey}
+                            className="text-xs px-2.5 py-1 rounded-full border border-blue-300 text-blue-600 bg-white hover:bg-blue-50 disabled:opacity-40"
+                          >{batchDownloading === folderKey ? '打包中…' : '⬇ 批次下載 .docx'}</button>
                           <button
                             onClick={() => toggleBatchMode(folderKey)}
                             className="text-xs text-gray-400 hover:text-gray-600 ml-auto"
