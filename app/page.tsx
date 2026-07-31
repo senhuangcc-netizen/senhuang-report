@@ -161,7 +161,8 @@ export default function HomePage() {
       router.push(`/new?edit=${byCode.id}`)
       return
     }
-    // 3. 找不到：用後三碼塞進搜尋欄
+    // 3. 找不到：比照打字搜尋，唯一符合一筆時直接進編輯頁，否則塞進搜尋欄
+    if (navigateIfUniqueMatch(suffix)) return
     setSearch(suffix)
   }
 
@@ -176,10 +177,19 @@ export default function HomePage() {
     : deleteTarget?.type === 'item' ? deleteTarget.customerName : ''
   const confirmReady = confirmInput === deleteKey
 
-  const handleSearchEnter = () => {
-    if (filtered.length === 1) {
-      router.push(`/new?edit=${filtered[0].id}`)
+  const navigateIfUniqueMatch = (text: string): boolean => {
+    const s = text.trim().toLowerCase()
+    if (!s) return false
+    const matches = intakes.filter(i => intakeMatchesSearch(i, s))
+    if (matches.length === 1) {
+      router.push(`/new?edit=${matches[0].id}`)
+      return true
     }
+    return false
+  }
+
+  const handleSearchEnter = () => {
+    navigateIfUniqueMatch(search)
   }
 
   const toggleFolder = (name: string) =>
