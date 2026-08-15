@@ -661,20 +661,64 @@ export default function NewIntakePage() {
             />
           </div>
 
-          {xrfPdfUrl ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleXrfPdfAnalyze}
-                disabled={xrfMatchLoading}
-                className="px-4 py-2 bg-amber-600 text-white rounded-lg text-sm hover:bg-amber-700 disabled:opacity-50"
+          <div>
+            <label className="block text-xs font-medium text-amber-700 mb-1">
+              XRF 分析報告（PDF）— 上傳後會自動截取圖表嵌入報告，也可直接用來比對
+            </label>
+            <div className="flex items-center gap-3">
+              <div
+                onDragOver={e => { e.preventDefault(); setXrfDragging(true) }}
+                onDragLeave={() => setXrfDragging(false)}
+                onDrop={async e => {
+                  e.preventDefault(); setXrfDragging(false)
+                  const file = e.dataTransfer.files?.[0]
+                  if (file) await uploadXrf(file)
+                }}
+                onClick={() => xrfFileRef.current?.click()}
+                className={`flex-1 flex flex-col items-center justify-center gap-1 border-2 border-dashed rounded-xl py-4 cursor-pointer transition-colors bg-white ${
+                  xrfDragging ? 'border-amber-400 bg-amber-50' :
+                  xrfPdfUrl   ? 'border-green-400 bg-green-50' :
+                                'border-gray-200 hover:border-amber-400'
+                }`}
               >
-                {xrfMatchLoading ? '分析中...' : '用已上傳的 XRF PDF 比對'}
-              </button>
-              <span className="text-xs text-amber-600">已偵測到下方上傳的 XRF PDF，可直接用它分析，不用再貼文字</span>
+                <input
+                  ref={xrfFileRef}
+                  type="file"
+                  accept="application/pdf"
+                  className="hidden"
+                  disabled={xrfUploading}
+                  onChange={async e => { const f = e.target.files?.[0]; if (f) await uploadXrf(f) }}
+                />
+                {xrfUploading ? (
+                  <span className="text-sm text-gray-600">上傳中...</span>
+                ) : xrfCropping ? (
+                  <span className="text-sm text-amber-600">截取 XRF 圖表中...</span>
+                ) : xrfPdfUrl ? (
+                  <span className="text-sm text-green-600">{xrfChartUrl ? '✓ PDF 已上傳・圖表已截取' : '✓ PDF 已上傳（圖表截取中）'}</span>
+                ) : (
+                  <>
+                    <span className="text-sm text-gray-600">拖拉 PDF 至此，或點擊選擇檔案</span>
+                    <span className="text-xs text-gray-500">僅接受 .pdf 格式</span>
+                  </>
+                )}
+              </div>
+              {xrfPdfUrl && (
+                <button type="button" onClick={() => setXrfPdfUrl('')} className="text-red-400 hover:text-red-600 text-sm px-2">
+                  移除
+                </button>
+              )}
             </div>
-          ) : (
-            <p className="text-xs text-amber-500">先在下方「XRF 分析報告（PDF）」上傳檔案，就能直接用 PDF 比對；也可以先用下面貼文字的方式</p>
+          </div>
+
+          {xrfPdfUrl && (
+            <button
+              type="button"
+              onClick={handleXrfPdfAnalyze}
+              disabled={xrfMatchLoading}
+              className="px-4 py-2 bg-amber-600 text-white rounded-lg text-sm hover:bg-amber-700 disabled:opacity-50"
+            >
+              {xrfMatchLoading ? '分析中...' : '用已上傳的 XRF PDF 比對'}
+            </button>
           )}
 
           <div>
@@ -1003,55 +1047,6 @@ export default function NewIntakePage() {
         <section className="bg-white rounded-2xl p-4 shadow-sm space-y-3">
           <h2 className="font-semibold text-gray-800 border-b pb-2">照片上傳</h2>
           <PhotoUpload photos={photos} onChange={setPhotos} folderName={folderName || undefined} />
-        </section>
-
-        {/* XRF PDF */}
-        <section className="bg-white rounded-2xl p-4 shadow-sm space-y-3">
-          <h2 className="font-semibold text-gray-800 border-b pb-2">XRF 分析報告（PDF）</h2>
-          <p className="text-xs text-gray-600">上傳儀器產出的 XRF PDF，系統會自動截取定量結果表格嵌入鑑定報告</p>
-          <div className="flex items-center gap-3">
-            <div
-              onDragOver={e => { e.preventDefault(); setXrfDragging(true) }}
-              onDragLeave={() => setXrfDragging(false)}
-              onDrop={async e => {
-                e.preventDefault(); setXrfDragging(false)
-                const file = e.dataTransfer.files?.[0]
-                if (file) await uploadXrf(file)
-              }}
-              onClick={() => xrfFileRef.current?.click()}
-              className={`flex-1 flex flex-col items-center justify-center gap-1 border-2 border-dashed rounded-xl py-4 cursor-pointer transition-colors ${
-                xrfDragging ? 'border-amber-400 bg-amber-50' :
-                xrfPdfUrl   ? 'border-green-400 bg-green-50' :
-                              'border-gray-200 hover:border-amber-400 bg-gray-50'
-              }`}
-            >
-              <input
-                ref={xrfFileRef}
-                type="file"
-                accept="application/pdf"
-                className="hidden"
-                disabled={xrfUploading}
-                onChange={async e => { const f = e.target.files?.[0]; if (f) await uploadXrf(f) }}
-              />
-              {xrfUploading ? (
-                <span className="text-sm text-gray-600">上傳中...</span>
-              ) : xrfCropping ? (
-                <span className="text-sm text-amber-600">截取 XRF 圖表中...</span>
-              ) : xrfPdfUrl ? (
-                <span className="text-sm text-green-600">{xrfChartUrl ? '✓ PDF 已上傳・圖表已截取' : '✓ PDF 已上傳（圖表截取中）'}</span>
-              ) : (
-                <>
-                  <span className="text-sm text-gray-600">拖拉 PDF 至此，或點擊選擇檔案</span>
-                  <span className="text-xs text-gray-500">僅接受 .pdf 格式</span>
-                </>
-              )}
-            </div>
-            {xrfPdfUrl && (
-              <button type="button" onClick={() => setXrfPdfUrl('')} className="text-red-400 hover:text-red-600 text-sm px-2">
-                移除
-              </button>
-            )}
-          </div>
         </section>
 
         {/* 掃描器 */}
