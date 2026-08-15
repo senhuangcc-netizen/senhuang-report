@@ -389,14 +389,7 @@ export default function NewIntakePage() {
     if (p?.buildingType) setBuildingType(p.buildingType)
   }
 
-  const handleXrfAnalyze = async () => {
-    setXrfMatchError('')
-    setXrfMatches(null)
-    const elements = parseXrfText(xrfRawText)
-    if (Object.keys(elements).length === 0) {
-      setXrfMatchError('沒有從貼上的文字裡抓到任何元素數據，請確認是否完整複製了 XRF 報告的表格內容')
-      return
-    }
+  const runXrfMatch = async (elements: Record<string, unknown>) => {
     setXrfMatchLoading(true)
     try {
       const res = await fetch('/api/xrf-match', {
@@ -413,6 +406,48 @@ export default function NewIntakePage() {
     } catch {
       setXrfMatchError('連線失敗，請稍後再試')
     } finally {
+      setXrfMatchLoading(false)
+    }
+  }
+
+  const handleXrfAnalyze = async () => {
+    setXrfMatchError('')
+    setXrfMatches(null)
+    const elements = parseXrfText(xrfRawText)
+    if (Object.keys(elements).length === 0) {
+      setXrfMatchError('沒有從貼上的文字裡抓到任何元素數據，請確認是否完整複製了 XRF 報告的表格內容')
+      return
+    }
+    await runXrfMatch(elements)
+  }
+
+  const handleXrfPdfAnalyze = async () => {
+    if (!xrfPdfUrl) return
+    setXrfMatchError('')
+    setXrfMatches(null)
+    setXrfMatchLoading(true)
+    try {
+      const res = await fetch('/api/parse-xrf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pdfUrl: xrfPdfUrl }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setXrfMatchError(data.error || 'PDF 解析失敗')
+        setXrfMatchLoading(false)
+        return
+      }
+      const samples = data.samples || []
+      if (samples.length === 0) {
+        setXrfMatchError('沒有從 PDF 裡解析出任何元素數據')
+        setXrfMatchLoading(false)
+        return
+      }
+      // 多筆樣品（山衛多測點）先用第一筆，其餘留待進階版本再處理
+      await runXrfMatch(samples[0].elements)
+    } catch {
+      setXrfMatchError('連線失敗，請稍後再試')
       setXrfMatchLoading(false)
     }
   }
@@ -626,8 +661,24 @@ export default function NewIntakePage() {
             />
           </div>
 
+          {xrfPdfUrl ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleXrfPdfAnalyze}
+                disabled={xrfMatchLoading}
+                className="px-4 py-2 bg-amber-600 text-white rounded-lg text-sm hover:bg-amber-700 disabled:opacity-50"
+              >
+                {xrfMatchLoading ? '分析中...' : '用已上傳的 XRF PDF 比對'}
+              </button>
+              <span className="text-xs text-amber-600">已偵測到下方上傳的 XRF PDF，可直接用它分析，不用再貼文字</span>
+            </div>
+          ) : (
+            <p className="text-xs text-amber-500">先在下方「XRF 分析報告（PDF）」上傳檔案，就能直接用 PDF 比對；也可以先用下面貼文字的方式</p>
+          )}
+
           <div>
-            <label className="block text-xs font-medium text-amber-700 mb-1">貼上 XRF 元素數據</label>
+            <label className="block text-xs font-medium text-amber-700 mb-1">或貼上 XRF 元素數據（文字）</label>
             <textarea
               value={xrfRawText}
               onChange={e => setXrfRawText(e.target.value)}
