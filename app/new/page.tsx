@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { BUILDING_TYPES, BuildingType, APPRAISAL_RESULTS, GENUINE_PRESETS } from '@/lib/formData'
+import { parseXrfText } from '@/lib/parseXrf'
 import SearchableSelect from '@/components/SearchableSelect'
 import CategoryFields from '@/components/CategoryFields'
 import PhotoUpload, { PhotoItem } from '@/components/PhotoUpload'
@@ -14,6 +15,19 @@ const MONTH_ABBR = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT',
 
 // 單位：古銅器/瓷器 → cm，其餘 → mm
 const CM_TYPES: string[] = ['古銅器', '瓷器']
+
+interface XrfMatchResult {
+  送驗編號: string
+  品名: string
+  材質: string | null
+  形制: string | null
+  建檔類型: string | null
+  鑑定結果: string | null
+  鑑定說明: string | null
+  分類: string
+  距離分數: number
+  高信心: boolean
+}
 
 export default function NewIntakePage() {
   const router = useRouter()
@@ -102,6 +116,15 @@ export default function NewIntakePage() {
   const [note,   setNote]   = useState('')
   const [categoryData, setCategoryData] = useState<Record<string, unknown>>({})
   const [genuinePreset, setGenuinePreset] = useState('')
+
+  // XRF 比對鑑別
+  const [xrfCategories, setXrfCategories] = useState<{ name: string; count: number }[]>([])
+  const [xrfMatchCategory, setXrfMatchCategory] = useState('')
+  const [xrfRawText, setXrfRawText] = useState('')
+  const [xrfMatches, setXrfMatches] = useState<XrfMatchResult[] | null>(null)
+  const [xrfMatchLoading, setXrfMatchLoading] = useState(false)
+  const [xrfMatchError, setXrfMatchError] = useState('')
+  const [appliedMatchCode, setAppliedMatchCode] = useState('')
 
   // 案件進度 + 送檢單位 + 拍照子進度
 
@@ -201,6 +224,14 @@ export default function NewIntakePage() {
   useEffect(() => {
     const name = new URLSearchParams(window.location.search).get('customer')
     if (name) setCustomerName(decodeURIComponent(name))
+  }, [])
+
+  // 載入 XRF 比對分類清單（即時向橋接服務要，分類數量會隨資料庫成長自動更新）
+  useEffect(() => {
+    fetch('/api/xrf-match')
+      .then(r => r.json())
+      .then(data => setXrfCategories(data.categories || []))
+      .catch(() => setXrfCategories([]))
   }, [])
 
   // 載入草稿（URL ?edit=ID）
@@ -356,6 +387,50 @@ export default function NewIntakePage() {
     if (!preset) return
     const p = GENUINE_PRESETS[preset]
     if (p?.buildingType) setBuildingType(p.buildingType)
+  }
+
+  const handleXrfAnalyze = async () => {
+    setXrfMatchError('')
+    setXrfMatches(null)
+    const elements = parseXrfText(xrfRawText)
+    if (Object.keys(elements).length === 0) {
+      setXrfMatchError('沒有從貼上的文字裡抓到任何元素數據，請確認是否完整複製了 XRF 報告的表格內容')
+      return
+    }
+    setXrfMatchLoading(true)
+    try {
+      const res = await fetch('/api/xrf-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ elements, category: xrfMatchCategory || undefined }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setXrfMatchError(data.error || '比對失敗')
+        return
+      }
+      setXrfMatches(data.matches || [])
+    } catch {
+      setXrfMatchError('連線失敗，請稍後再試')
+    } finally {
+      setXrfMatchLoading(false)
+    }
+  }
+
+  const applyXrfMatch = (m: XrfMatchResult) => {
+    setAppliedMatchCode(m.送驗編號)
+    if (m.建檔類型 && BUILDING_TYPES.includes(m.建檔類型 as BuildingType)) {
+      setBuildingType(m.建檔類型 as BuildingType)
+    }
+    setCategoryData(prev => ({
+      ...prev,
+      ...(m.材質 ? { 材質_final: m.材質 } : {}),
+      ...(m.形制 ? { 形制_final: m.形制 } : {}),
+      ...(m.鑑定說明 ? { 鑑定說明_final: m.鑑定說明 } : {}),
+    }))
+    if (m.鑑定結果 && APPRAISAL_RESULTS.includes(m.鑑定結果)) {
+      setAppraisalResult(m.鑑定結果)
+    }
   }
 
   const saveDraft = async () => {
@@ -533,44 +608,80 @@ export default function NewIntakePage() {
           />
         </section>
 
-        {/* 真品模組（可搜尋，CC/RC 連動） */}
-        {!isIC && (
-          <section className="bg-amber-50 border border-amber-200 rounded-2xl p-4">
-            <h2 className="font-semibold text-amber-800 mb-3 flex items-center gap-2">
-              <span>⭐</span> 真品模組（快速填寫）
-              {activeResultType && (
-                <span className="ml-auto text-xs bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full">
-                  {activeResultType} 模組
-                </span>
+        {/* 真品模組：XRF 比對鑑別（本機比對資料庫，單筆查詢） */}
+        <section className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-3">
+          <h2 className="font-semibold text-amber-800 flex items-center gap-2">
+            <span>⭐</span> 真品模組（XRF 比對鑑別）
+          </h2>
+
+          <div>
+            <label className="block text-xs font-medium text-amber-700 mb-1">
+              分類（先搜尋品項/材質，縮小比對範圍，共 {xrfCategories.length} 個分類）
+            </label>
+            <SearchableSelect
+              options={xrfCategories.map(c => `${c.name}（${c.count}）`)}
+              value={xrfMatchCategory ? `${xrfMatchCategory}（${xrfCategories.find(c => c.name === xrfMatchCategory)?.count ?? ''}）` : ''}
+              onChange={(v) => setXrfMatchCategory(v.replace(/（\d+）$/, ''))}
+              placeholder="輸入品項名稱或材質，例如：龍婆班崇迪..."
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-amber-700 mb-1">貼上 XRF 元素數據</label>
+            <textarea
+              value={xrfRawText}
+              onChange={e => setXrfRawText(e.target.value)}
+              placeholder="從 XRF PDF 反白複製貼上..."
+              className="w-full h-28 border border-amber-200 rounded-xl p-2 text-xs font-mono text-gray-900 bg-white"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleXrfAnalyze}
+            disabled={xrfMatchLoading || !xrfRawText}
+            className="px-4 py-2 bg-amber-600 text-white rounded-lg text-sm hover:bg-amber-700 disabled:opacity-50"
+          >
+            {xrfMatchLoading ? '分析中...' : '資料分析'}
+          </button>
+
+          {xrfMatchError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg p-2">{xrfMatchError}</div>
+          )}
+
+          {xrfMatches && (
+            <div className="space-y-2">
+              {xrfMatches.length === 0 && (
+                <div className="text-xs text-amber-600">找不到共同元素足夠比對的歷史紀錄。</div>
               )}
-            </h2>
-            <div className="flex gap-2 items-start">
-              <div className="flex-1">
-                <SearchableSelect
-                  options={filteredPresets.map(([name]) => name)}
-                  value={genuinePreset}
-                  onChange={applyGenuinePreset}
-                  placeholder={activeResultType ? `搜尋 ${activeResultType} 真品模組...` : '請先選擇鑑定結果'}
-                />
-              </div>
-              {genuinePreset && (
-                <button
-                  type="button"
-                  onClick={() => setGenuinePreset('')}
-                  className="mt-0.5 text-gray-400 hover:text-gray-600 text-xl leading-none px-1"
+              {xrfMatches.map((m, i) => (
+                <div
+                  key={m.送驗編號 + i}
+                  className={`border rounded-lg p-3 text-xs space-y-1 bg-white ${appliedMatchCode === m.送驗編號 ? 'border-green-400 ring-1 ring-green-300' : 'border-gray-200'}`}
                 >
-                  ×
-                </button>
-              )}
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-gray-900">{m.品名}</span>
+                    <span className={`px-2 py-0.5 rounded-full ${m.高信心 ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
+                      {m.高信心 ? '高信心' : '低信心'} · 距離 {m.距離分數}
+                    </span>
+                  </div>
+                  <div className="text-gray-500">{m.送驗編號}　材質：{m.材質 || '—'}</div>
+                  {m.鑑定結果 && <div className="text-gray-700">{m.鑑定結果}</div>}
+                  <button
+                    type="button"
+                    onClick={() => applyXrfMatch(m)}
+                    className="mt-1 px-3 py-1 bg-gray-800 text-white rounded-md hover:bg-gray-900"
+                  >
+                    {appliedMatchCode === m.送驗編號 ? '已套用 ✓' : '套用這筆'}
+                  </button>
+                </div>
+              ))}
             </div>
-            {genuinePreset && (
-              <p className="text-xs text-amber-600 mt-2">已套用「{genuinePreset}」— 仍需填寫尺寸、重量、照片</p>
-            )}
-            {!activeResultType && (
-              <p className="text-xs text-amber-500 mt-2">選定鑑定結果（CC 或 RC）後，對應模組才會出現</p>
-            )}
-          </section>
-        )}
+          )}
+          {appliedMatchCode && (
+            <p className="text-xs text-amber-600">已套用「{appliedMatchCode}」的材質/形制/鑑定說明/鑑定結果 — 仍需檢查並填寫尺寸、重量、照片</p>
+          )}
+        </section>
 
         {/* 基本資料 */}
         <section className="bg-white rounded-2xl p-4 shadow-sm space-y-4">
