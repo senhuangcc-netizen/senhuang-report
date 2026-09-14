@@ -125,6 +125,7 @@ export default function NewIntakePage() {
   const [xrfMatchLoading, setXrfMatchLoading] = useState(false)
   const [xrfMatchError, setXrfMatchError] = useState('')
   const [appliedMatchCode, setAppliedMatchCode] = useState('')
+  const [xrfImageAnalyzing, setXrfImageAnalyzing] = useState(false)
 
   // 案件進度 + 送檢單位 + 拍照子進度
 
@@ -338,6 +339,66 @@ export default function NewIntakePage() {
     setXrfCropping(false)
   }
 
+  // 山衛/台大截圖：截圖本身就是同仁手動截好的那一筆樣品數據，不需要再裁切，
+  // 直接存成 xrfChartUrl（跟台大 PDF 自動裁切出來的圖表走同一個欄位、同一套報告嵌入邏輯），
+  // 同時送去 Claude 視覺辨識出元素數據做比對。
+  const uploadXrfImage = async (file: File) => {
+    if (!file || !file.type.startsWith('image/')) return
+    setXrfMatchError('')
+    setXrfMatches(null)
+    setXrfUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('folder', folderName || 'xrf')
+      fd.append('category', 'xrf_chart')
+      const res = await fetch('/api/upload', { method: 'POST', body: fd })
+      if (!res.ok) return
+      const { path } = await res.json()
+      setXrfPdfUrl('')
+      setXrfChartUrl(path)
+      if (draftId) {
+        fetch(`/api/intakes/${draftId}/xrf-chart`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ xrfChartUrl: path }),
+        }).catch(() => {/* ignore */})
+      }
+    } finally {
+      setXrfUploading(false)
+    }
+
+    setXrfImageAnalyzing(true)
+    try {
+      const imageB64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve((reader.result as string).split(',')[1])
+        reader.onerror = reject
+        reader.readAsDataURL(file)
+      })
+      const res = await fetch('/api/parse-xrf-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageB64, mediaType: file.type }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setXrfMatchError(data.error || '截圖解析失敗')
+        return
+      }
+      const samples = data.samples || []
+      if (samples.length === 0) {
+        setXrfMatchError('沒有從截圖裡讀出任何元素數據')
+        return
+      }
+      await runXrfMatch(samples[0].elements)
+    } catch {
+      setXrfMatchError('連線失敗，請稍後再試')
+    } finally {
+      setXrfImageAnalyzing(false)
+    }
+  }
+
   const buildPayload = (status = 'draft') => ({
     customerName,
     itemCode,
@@ -450,6 +511,15 @@ export default function NewIntakePage() {
       setXrfMatchError('連線失敗，請稍後再試')
       setXrfMatchLoading(false)
     }
+  }
+
+  const handleXrfImagePaste = async (e: React.ClipboardEvent<HTMLElement>) => {
+    const item = Array.from(e.clipboardData.items).find(i => i.type.startsWith('image/'))
+    if (!item) return // 一般文字貼上照舊走 onChange
+    e.preventDefault()
+    const file = item.getAsFile()
+    if (!file) return
+    await uploadXrfImage(file)
   }
 
   const applyXrfMatch = (m: XrfMatchResult) => {
@@ -663,31 +733,40 @@ export default function NewIntakePage() {
 
           <div>
             <label className="block text-xs font-medium text-amber-700 mb-1">
-              XRF 分析報告（PDF）— 上傳後會自動截取圖表嵌入報告，也可直接用來比對
+              XRF 分析報告（PDF 或截圖）— 上傳/貼上後會自動放進報告圖表欄位，也可直接用來比對
             </label>
             <div className="flex items-center gap-3">
               <div
+                tabIndex={0}
                 onDragOver={e => { e.preventDefault(); setXrfDragging(true) }}
                 onDragLeave={() => setXrfDragging(false)}
                 onDrop={async e => {
                   e.preventDefault(); setXrfDragging(false)
                   const file = e.dataTransfer.files?.[0]
-                  if (file) await uploadXrf(file)
+                  if (!file) return
+                  if (file.type === 'application/pdf') await uploadXrf(file)
+                  else if (file.type.startsWith('image/')) await uploadXrfImage(file)
                 }}
+                onPaste={handleXrfImagePaste}
                 onClick={() => xrfFileRef.current?.click()}
-                className={`flex-1 flex flex-col items-center justify-center gap-1 border-2 border-dashed rounded-xl py-4 cursor-pointer transition-colors bg-white ${
+                className={`flex-1 flex flex-col items-center justify-center gap-1 border-2 border-dashed rounded-xl py-4 cursor-pointer transition-colors bg-white outline-none ${
                   xrfDragging ? 'border-amber-400 bg-amber-50' :
-                  xrfPdfUrl   ? 'border-green-400 bg-green-50' :
+                  (xrfPdfUrl || xrfChartUrl) ? 'border-green-400 bg-green-50' :
                                 'border-gray-200 hover:border-amber-400'
                 }`}
               >
                 <input
                   ref={xrfFileRef}
                   type="file"
-                  accept="application/pdf"
+                  accept="application/pdf,image/*"
                   className="hidden"
                   disabled={xrfUploading}
-                  onChange={async e => { const f = e.target.files?.[0]; if (f) await uploadXrf(f) }}
+                  onChange={async e => {
+                    const f = e.target.files?.[0]
+                    if (!f) return
+                    if (f.type === 'application/pdf') await uploadXrf(f)
+                    else if (f.type.startsWith('image/')) await uploadXrfImage(f)
+                  }}
                 />
                 {xrfUploading ? (
                   <span className="text-sm text-gray-600">上傳中...</span>
@@ -695,15 +774,17 @@ export default function NewIntakePage() {
                   <span className="text-sm text-amber-600">截取 XRF 圖表中...</span>
                 ) : xrfPdfUrl ? (
                   <span className="text-sm text-green-600">{xrfChartUrl ? '✓ PDF 已上傳・圖表已截取' : '✓ PDF 已上傳（圖表截取中）'}</span>
+                ) : xrfChartUrl ? (
+                  <span className="text-sm text-green-600">✓ 截圖已上傳（已存為報告圖表）</span>
                 ) : (
                   <>
-                    <span className="text-sm text-gray-600">拖拉 PDF 至此，或點擊選擇檔案</span>
-                    <span className="text-xs text-gray-500">僅接受 .pdf 格式</span>
+                    <span className="text-sm text-gray-600">拖拉 PDF／截圖至此，點擊選擇檔案，或點此後貼上（Cmd/Ctrl+V）</span>
+                    <span className="text-xs text-gray-500">接受 .pdf 或圖片格式</span>
                   </>
                 )}
               </div>
-              {xrfPdfUrl && (
-                <button type="button" onClick={() => setXrfPdfUrl('')} className="text-red-400 hover:text-red-600 text-sm px-2">
+              {(xrfPdfUrl || xrfChartUrl) && (
+                <button type="button" onClick={() => { setXrfPdfUrl(''); setXrfChartUrl('') }} className="text-red-400 hover:text-red-600 text-sm px-2">
                   移除
                 </button>
               )}
@@ -722,13 +803,19 @@ export default function NewIntakePage() {
           )}
 
           <div>
-            <label className="block text-xs font-medium text-amber-700 mb-1">或貼上 XRF 元素數據（文字）</label>
+            <label className="block text-xs font-medium text-amber-700 mb-1">
+              或貼上 XRF 元素數據（文字，或直接貼截圖）
+            </label>
             <textarea
               value={xrfRawText}
               onChange={e => setXrfRawText(e.target.value)}
-              placeholder="從 XRF PDF 反白複製貼上..."
+              onPaste={handleXrfImagePaste}
+              placeholder="從 XRF PDF 反白複製貼上文字，或直接貼截圖（Cmd/Ctrl+V）..."
               className="w-full h-28 border border-amber-200 rounded-xl p-2 text-xs font-mono text-gray-900 bg-white"
             />
+            {xrfImageAnalyzing && (
+              <span className="text-xs text-amber-600">讀取截圖中的元素數據...</span>
+            )}
           </div>
 
           <button
