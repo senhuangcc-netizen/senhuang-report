@@ -1,21 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { writeFile, mkdir, readFile } from 'fs/promises'
+import { writeFile, mkdir } from 'fs/promises'
 import path from 'path'
-import sharp from 'sharp'
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas'
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads')
 
-// Railway 的容器映像沒有裝任何字型，sharp/librsvg 找不到系統字型畫文字時
-// 全部變成空白方框（中英文都一樣）。改成把字型檔內嵌進 SVG（base64 data URI），
-// 完全不依賴容器裡有沒有裝字型，本機/雲端畫出來保證一致。
-let fontDataUri: string | null = null
-async function getFontDataUri(): Promise<string> {
-  if (!fontDataUri) {
-    const fontPath = path.join(process.cwd(), 'assets/fonts/xrf-table-font.woff2')
-    const b64 = (await readFile(fontPath)).toString('base64')
-    fontDataUri = `data:font/woff2;base64,${b64}`
+// Railway 容器映像沒裝任何字型，sharp/librsvg 畫 SVG 文字時全部變空白方框
+// （試過內嵌 base64 字型也沒用，容器上的 librsvg 版本不支援 @font-face）。
+// 改用 @napi-rs/canvas：自帶文字排版引擎，明確 registerFont 指定字型檔，
+// 完全不依賴系統/容器裝了什麼字型，本機跟雲端保證畫出一樣的結果。
+let fontRegistered = false
+function ensureFont() {
+  if (!fontRegistered) {
+    GlobalFonts.registerFromPath(path.join(process.cwd(), 'assets/fonts/xrf-table-font.ttf'), 'XrfTableFont')
+    fontRegistered = true
   }
-  return fontDataUri
 }
 
 type XrfElement = { value: number | null; lod: number | null; flag: 'out_of_range' | null }
@@ -26,10 +25,6 @@ function fmtValue(el: XrfElement): string {
   }
   const v = `${el.value}%`
   return el.flag === 'out_of_range' ? `${v} *` : v
-}
-
-function escapeXml(s: string) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 // 貼文字比對成功後，沒有任何截圖/PDF 可以放進報告的 XRF 圖表欄位，
@@ -45,38 +40,47 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '缺少元素數據' }, { status: 400 })
   }
 
+  ensureFont()
+
   const rows = Object.entries(elements).sort(([a], [b]) => a.localeCompare(b))
   const rowH = 22
   const headerH = sampleId ? 60 : 40
   const width = 320
   const height = headerH + rows.length * rowH + 12
 
-  const rowsSvg = rows.map(([el, data], i) => {
+  const canvas = createCanvas(width, height)
+  const ctx = canvas.getContext('2d')
+
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, width, height)
+
+  ctx.fillStyle = '#111111'
+  ctx.font = 'bold 15px XrfTableFont'
+  ctx.fillText('XRF Element Analysis', 16, 24)
+
+  if (sampleId) {
+    ctx.fillStyle = '#666666'
+    ctx.font = '12px XrfTableFont'
+    ctx.fillText(`SAMPLE ${sampleId}`, 16, 44)
+  }
+
+  ctx.strokeStyle = '#cccccc'
+  ctx.beginPath()
+  ctx.moveTo(0, headerH - 4)
+  ctx.lineTo(width, headerH - 4)
+  ctx.stroke()
+
+  rows.forEach(([el, data], i) => {
     const y = headerH + i * rowH
-    const bg = i % 2 === 0 ? '#f7f7f7' : '#ffffff'
-    return `
-      <rect x="0" y="${y}" width="${width}" height="${rowH}" fill="${bg}"/>
-      <text x="16" y="${y + rowH / 2 + 5}" font-size="13" fill="#111">${escapeXml(el)}</text>
-      <text x="140" y="${y + rowH / 2 + 5}" font-size="13" fill="#111">${escapeXml(fmtValue(data))}</text>
-    `
-  }).join('')
+    ctx.fillStyle = i % 2 === 0 ? '#f7f7f7' : '#ffffff'
+    ctx.fillRect(0, y, width, rowH)
+    ctx.fillStyle = '#111111'
+    ctx.font = '13px XrfTableFont'
+    ctx.fillText(el, 16, y + rowH / 2 + 5)
+    ctx.fillText(fmtValue(data), 140, y + rowH / 2 + 5)
+  })
 
-  const fontUri = await getFontDataUri()
-  const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-      <style>
-        @font-face { font-family: 'XrfTableFont'; src: url(${fontUri}) format('woff2'); }
-        text { font-family: 'XrfTableFont'; }
-      </style>
-      <rect width="${width}" height="${height}" fill="#ffffff"/>
-      <text x="16" y="24" font-size="15" font-weight="bold" fill="#111">XRF Element Analysis</text>
-      ${sampleId ? `<text x="16" y="44" font-size="12" fill="#666">SAMPLE ${escapeXml(sampleId)}</text>` : ''}
-      <line x1="0" y1="${headerH - 4}" x2="${width}" y2="${headerH - 4}" stroke="#ccc"/>
-      ${rowsSvg}
-    </svg>
-  `
-
-  const png = await sharp(Buffer.from(svg)).png().toBuffer()
+  const png = canvas.toBuffer('image/png')
 
   const relativePath = `intakes/${folder || 'xrf'}/xrf_chart/${Date.now()}.png`
   const fullPath = path.join(UPLOAD_DIR, relativePath)

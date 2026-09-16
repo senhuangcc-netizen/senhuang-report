@@ -6,7 +6,9 @@ const nextConfig: NextConfig = {
   },
   outputFileTracingIncludes: {
     '/api/generate': ['./templates/**/*'],
+    '/api/render-xrf-table': ['./assets/fonts/**/*'],
   },
+  serverExternalPackages: ['@napi-rs/canvas'],
   experimental: {
     staleTimes: {
       static: 30,   // 確保每次導回主頁都重新取資料 (Next.js 15+ 規定 static 最小值為 30)
