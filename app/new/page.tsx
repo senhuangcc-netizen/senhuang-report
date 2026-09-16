@@ -480,6 +480,29 @@ export default function NewIntakePage() {
       return
     }
     await runXrfMatch(elements)
+
+    // 貼文字沒有實際圖片可以放進報告的 XRF 圖表欄位，改用解析出來的數據
+    // 本機畫成一張表格圖存進去（不覆蓋已經有的 PDF 截圖/截圖上傳結果）
+    if (!xrfChartUrl) {
+      try {
+        const res = await fetch('/api/render-xrf-table', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ elements, folder: folderName || 'xrf' }),
+        })
+        if (res.ok) {
+          const { path } = await res.json()
+          setXrfChartUrl(path)
+          if (draftId) {
+            fetch(`/api/intakes/${draftId}/xrf-chart`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ xrfChartUrl: path }),
+            }).catch(() => {/* ignore */})
+          }
+        }
+      } catch { /* 表格圖產生失敗不影響比對結果 */ }
+    }
   }
 
   const handleXrfPdfAnalyze = async () => {
@@ -775,7 +798,7 @@ export default function NewIntakePage() {
                 ) : xrfPdfUrl ? (
                   <span className="text-sm text-green-600">{xrfChartUrl ? '✓ PDF 已上傳・圖表已截取' : '✓ PDF 已上傳（圖表截取中）'}</span>
                 ) : xrfChartUrl ? (
-                  <span className="text-sm text-green-600">✓ 截圖已上傳（已存為報告圖表）</span>
+                  <span className="text-sm text-green-600">✓ 報告圖表已就緒</span>
                 ) : (
                   <>
                     <span className="text-sm text-gray-600">拖拉 PDF／截圖至此，點擊選擇檔案，或點此後貼上（Cmd/Ctrl+V）</span>
@@ -804,7 +827,7 @@ export default function NewIntakePage() {
 
           <div>
             <label className="block text-xs font-medium text-amber-700 mb-1">
-              或貼上 XRF 元素數據（文字，或直接貼截圖）
+              或貼上 XRF 元素數據（文字，或直接貼截圖）— 貼文字比對成功後會自動畫一張數據表格圖存入報告
             </label>
             <textarea
               value={xrfRawText}
