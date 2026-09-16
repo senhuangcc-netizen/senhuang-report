@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
       <rect width="${width}" height="${height}" fill="#ffffff"/>
-      <text x="16" y="24" font-family="sans-serif" font-size="15" font-weight="bold" fill="#111">XRF 元素分析數據</text>
+      <text x="16" y="24" font-family="sans-serif" font-size="15" font-weight="bold" fill="#111">XRF Element Analysis</text>
       ${sampleId ? `<text x="16" y="44" font-family="monospace" font-size="12" fill="#666">SAMPLE ${escapeXml(sampleId)}</text>` : ''}
       <line x1="0" y1="${headerH - 4}" x2="${width}" y2="${headerH - 4}" stroke="#ccc"/>
       ${rowsSvg}
