@@ -1,9 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { writeFile, mkdir } from 'fs/promises'
+import { writeFile, mkdir, readFile } from 'fs/promises'
 import path from 'path'
 import sharp from 'sharp'
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads')
+
+// Railway 的容器映像沒有裝任何字型，sharp/librsvg 找不到系統字型畫文字時
+// 全部變成空白方框（中英文都一樣）。改成把字型檔內嵌進 SVG（base64 data URI），
+// 完全不依賴容器裡有沒有裝字型，本機/雲端畫出來保證一致。
+let fontDataUri: string | null = null
+async function getFontDataUri(): Promise<string> {
+  if (!fontDataUri) {
+    const fontPath = path.join(process.cwd(), 'assets/fonts/xrf-table-font.woff2')
+    const b64 = (await readFile(fontPath)).toString('base64')
+    fontDataUri = `data:font/woff2;base64,${b64}`
+  }
+  return fontDataUri
+}
 
 type XrfElement = { value: number | null; lod: number | null; flag: 'out_of_range' | null }
 
@@ -43,16 +56,21 @@ export async function POST(req: NextRequest) {
     const bg = i % 2 === 0 ? '#f7f7f7' : '#ffffff'
     return `
       <rect x="0" y="${y}" width="${width}" height="${rowH}" fill="${bg}"/>
-      <text x="16" y="${y + rowH / 2 + 5}" font-family="monospace" font-size="13" fill="#111">${escapeXml(el)}</text>
-      <text x="140" y="${y + rowH / 2 + 5}" font-family="monospace" font-size="13" fill="#111">${escapeXml(fmtValue(data))}</text>
+      <text x="16" y="${y + rowH / 2 + 5}" font-size="13" fill="#111">${escapeXml(el)}</text>
+      <text x="140" y="${y + rowH / 2 + 5}" font-size="13" fill="#111">${escapeXml(fmtValue(data))}</text>
     `
   }).join('')
 
+  const fontUri = await getFontDataUri()
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+      <style>
+        @font-face { font-family: 'XrfTableFont'; src: url(${fontUri}) format('woff2'); }
+        text { font-family: 'XrfTableFont'; }
+      </style>
       <rect width="${width}" height="${height}" fill="#ffffff"/>
-      <text x="16" y="24" font-family="sans-serif" font-size="15" font-weight="bold" fill="#111">XRF Element Analysis</text>
-      ${sampleId ? `<text x="16" y="44" font-family="monospace" font-size="12" fill="#666">SAMPLE ${escapeXml(sampleId)}</text>` : ''}
+      <text x="16" y="24" font-size="15" font-weight="bold" fill="#111">XRF Element Analysis</text>
+      ${sampleId ? `<text x="16" y="44" font-size="12" fill="#666">SAMPLE ${escapeXml(sampleId)}</text>` : ''}
       <line x1="0" y1="${headerH - 4}" x2="${width}" y2="${headerH - 4}" stroke="#ccc"/>
       ${rowsSvg}
     </svg>
