@@ -22,6 +22,7 @@ interface Intake {
   operator?: string
   status?: string
   report_path?: string
+  brief_report_path?: string
 }
 
 type CD = Record<string, string | string[]>
@@ -475,6 +476,8 @@ export default function ReportPreviewPage() {
   const [cropping, setCropping] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [genError, setGenError] = useState('')
+  const [briefGenerating, setBriefGenerating] = useState(false)
+  const [briefNotice, setBriefNotice] = useState('')
   const [showWpModal, setShowWpModal] = useState(false)
 
   useEffect(() => {
@@ -504,6 +507,32 @@ export default function ReportPreviewPage() {
       setGenError('生成失敗，請稍後再試')
     } finally {
       setGenerating(false)
+    }
+  }
+
+  // 簡述報告（2026-12-07）：主體照 ×2＋中英簡述說明，跟完整報告分開產生
+  const generateBrief = async () => {
+    if (!intake) return
+    setBriefGenerating(true)
+    setGenError('')
+    setBriefNotice('')
+    try {
+      const res = await fetch('/api/generate-brief', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ intakeId: intake.id, operator: intake.operator }),
+      })
+      const data = await res.json()
+      if (data.success && data.report_url) {
+        setIntake(prev => prev ? { ...prev, brief_report_path: data.report_url } : prev)
+        if (data.warnings?.length) setBriefNotice(data.warnings.join('；'))
+      } else {
+        setGenError(data.error || '簡述報告生成失敗，請稍後再試')
+      }
+    } catch {
+      setGenError('簡述報告生成失敗，請稍後再試')
+    } finally {
+      setBriefGenerating(false)
     }
   }
 
@@ -606,6 +635,16 @@ export default function ReportPreviewPage() {
                 </button>
               </>
             )}
+            <button onClick={generateBrief} disabled={briefGenerating}
+              className="px-3 py-1.5 text-sm border border-emerald-500 text-emerald-700 rounded-lg hover:bg-emerald-50 disabled:opacity-50 font-medium">
+              {briefGenerating ? '生成中...' : intake.brief_report_path ? '重新生成簡述報告' : '生成簡述報告'}
+            </button>
+            {intake.brief_report_path && (
+              <a href={intake.brief_report_path} target="_blank" rel="noopener noreferrer"
+                className="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-medium">
+                下載簡述 .docx
+              </a>
+            )}
             <button onClick={() => setShowWpModal(true)}
               className="px-3 py-1.5 text-sm border border-amber-400 text-amber-700 rounded-lg hover:bg-amber-50 font-medium">
               填表到官網
@@ -625,6 +664,9 @@ export default function ReportPreviewPage() {
             </button>
           </div>
         </div>
+        {briefNotice && (
+          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">簡述報告已產生，但要注意：{briefNotice}</p>
+        )}
         {genError && (
           <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{genError}</p>
         )}
